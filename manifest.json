@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Video Gallery for 4chan",
-  "version": "1.5",
+  "version": "1.6",
   "description": "Fullscreen gallery and player for every MP4, WebM, JPEG and PNG linked on a tab.",
   "icons": {
     "48": "icon-48.png",

@@ -3,11 +3,11 @@
   if (window.__videoGallery) return;
 
   const DEFAULTS = {
-    fade: 0, playing: true, advance: true, end: "loop", show: "video", orientation: "any", size: "fit", seconds: 5, arrows: true, sound: true, strip: true,
+    fade: 0, playing: true, auto: false, videoStep: "end", loop: true, show: "video", orientation: "any", size: "fit", seconds: 5, arrows: true, sound: true, strip: true,
   };
   const SHOWS = [["video", "Videos"], ["image", "Images"], ["both", "Both"]];
   const ORIENTATIONS = [["any", "Any"], ["horizontal", "Horizontal"], ["vertical", "Vertical"]];
-  const ENDS = [["loop", "Loop"], ["next", "Next"], ["stop", "Stop"]]; // what a video does when it ends
+  const STEPS = [["end", "At the end"], ["time", "After the time"]]; // when auto-scroll leaves a video
   const SIZES = [["fit", "Fit"], ["actual", "Actual"], ["stretch", "Stretch"]];
   const STRIP = 150; // width of the thumbnail column on the right
   const SECONDS = [1, 2, 3, 5, 8, 10, 15, 20, 30, 60];
@@ -20,6 +20,8 @@
   const warm = new Map(); // videos loaded ahead of time, hidden in the stage, by address
   let grid, tiles, watcher, all, media, index, settings, previousState, previousFocus, failed;
   let timer, idleTimer, token = 0, problem = "";
+  let played = 0; // how long the video on screen has actually been playing, in ms
+  let awake = false, held = false, pointer = null; // controls on screen; mouse button down; where the mouse is
 
   const style = (el, css) => Object.assign(el.style, css);
   const make = (tag, css, props) => {
@@ -96,7 +98,6 @@
       pending = null;
       update();
       schedule();
-      wake();
       prefetch();
     } else {
       show(index);
@@ -116,7 +117,7 @@
     index = 0;
     layout();
     update();
-    wake();
+    setControls(true);
   }
 
   // ---------- size ----------
@@ -141,7 +142,7 @@
     const el = make(video ? "video" : "img", {
       position: "absolute", left: "50%", top: "50%", transform: "translate(-50%, -50%)",
       border: "0", opacity: "0", pointerEvents: "none",
-    }, video ? { controls: true, preload: "auto", playsInline: true } : {});
+    }, video ? { controls: awake, preload: "auto", playsInline: true } : {});
     el.entry = entry;
     el.ratio = el.natural = 0;
     fit(el);
@@ -289,6 +290,7 @@
       const old = current;
       current = el;
       pending = null;
+      played = 0;
       failed = !ok;
       for (const part of [el, old]) if (part) part.style.transition = `opacity ${settings.fade}s linear`;
       el.getBoundingClientRect(); // apply the starting opacity before fading
@@ -297,8 +299,7 @@
       if (old) retire(old);
       if (!ok) problem = "could not load this one";
       update();
-      wake();
-      if (isVideo(el)) el.loop = settings.end === "loop";
+      if (isVideo(el)) el.loop = loops();
       if (ok && isVideo(el) && settings.playing) startVideo(el);
       schedule();
       if (isVideo(el)) {
@@ -328,7 +329,7 @@
       el.onloadeddata = el.oncanplay = el.onseeked = arrived;
       el.onended = () => {
         if (el !== current) return;
-        if (settings.playing && settings.end === "next") advance();
+        if (settings.playing && movesAtEnd()) advance();
         else update();
       };
     } else {
@@ -382,26 +383,51 @@
     update();
   }
 
-  // Moves on by itself: a picture after the chosen time if auto-scroll is on, a
-  // video when it ends if it is set to. One that would not load is skipped shortly.
+  const movesAtEnd = () => settings.auto && settings.videoStep === "end";
+
+  // A video repeats if it has to fill the chosen time, if there is nothing to move
+  // on to, or if auto-scroll is off and looping is on.
+  const loops = () => (settings.auto ? settings.videoStep === "time" || media.length < 2 : settings.loop);
+
+  // Auto-scroll: a picture stays for the chosen time. A video stays until its end,
+  // or until it has played for the chosen time. One that would not load is skipped.
   function schedule() {
     clearTimeout(timer);
-    if (!settings.playing || !current || pending) return;
-    const video = isVideo(current);
-    if (!(video ? settings.end === "next" : settings.advance)) return;
+    if (!settings.auto || !settings.playing || !current || pending) return;
     if (failed) timer = setTimeout(advance, 3000);
-    else if (!video && media.length > 1) timer = setTimeout(advance, (settings.seconds + settings.fade) * 1000);
-    else if (current.ended) timer = setTimeout(advance, 500); // "Next" was chosen after it had ended
+    else if (media.length < 2) return;
+    else if (!isVideo(current)) timer = setTimeout(advance, (settings.seconds + settings.fade) * 1000);
+    else if (settings.videoStep === "time") countDown(current, performance.now());
+    else if (current.ended) timer = setTimeout(advance, 500); // switched on after it had ended
   }
 
-  function setEnd(end) {
-    save({ end });
+  // Time spent paused or waiting for data does not count.
+  function countDown(el, since) {
+    timer = setTimeout(() => {
+      const now = performance.now();
+      if (!el.paused && !el.seeking && el.readyState > 2) played += now - since;
+      if (played >= settings.seconds * 1000) advance();
+      else countDown(el, now);
+    }, 100);
+  }
+
+  // Applies a change to any of the auto-scroll or loop settings.
+  function retime() {
     if (isVideo(current)) {
-      current.loop = end === "loop";
-      if (current.ended && end === "loop" && settings.playing && !pending) startVideo(current);
+      current.loop = loops();
+      if (current.ended && current.loop && settings.playing && !pending) startVideo(current);
     }
     update();
     schedule();
+  }
+
+  function setAuto(on) {
+    // Switching auto-scroll on also lifts an earlier pause.
+    if (on && !settings.playing) {
+      save({ playing: true });
+      if (isVideo(current) && !current.ended && !failed && !pending) startVideo(current);
+    }
+    retime();
   }
 
   function advance() {
@@ -528,7 +554,6 @@
     save({ strip: on });
     syncMenu();
     layout();
-    wake();
   }
 
   function select(i) {
@@ -604,7 +629,7 @@
     }, 180);
     grid = null;
     layout();
-    wake();
+    if (media.length) setControls(false);
   }
 
   // Back to the viewer on whatever is highlighted.
@@ -655,7 +680,7 @@
 
   // ---------- controls ----------
 
-  const stopped = () => isVideo(current) && current.ended && settings.end !== "next";
+  const stopped = () => isVideo(current) && current.ended && !movesAtEnd();
 
   function update() {
     status.textContent = `${media.length ? index + 1 : 0} / ${media.length}`;
@@ -672,7 +697,9 @@
 
   function togglePlay() {
     if (settings.playing && stopped()) {
+      played = 0;
       startVideo(current); // replay
+      schedule();
       return update();
     }
     save({ playing: !settings.playing });
@@ -681,7 +708,10 @@
       pause(current);
     } else if (isVideo(current) && !failed && !pending) {
       if (current.ended) advance();
-      else startVideo(current);
+      else {
+        startVideo(current);
+        schedule();
+      }
     } else {
       schedule();
     }
@@ -699,7 +729,9 @@
       transform: `translate(-50%, -50%) scale(${open ? 1 : 0.95})`,
     });
     menuButton.style.background = open ? "#2f6fb3" : BUTTON.background;
-    wake();
+    if (open) return wake();
+    clearTimeout(idleTimer);
+    if (awake) idleTimer = setTimeout(rest, 2500);
   }
 
   function syncMenu() {
@@ -719,23 +751,44 @@
     el.style.opacity = "1";
   }
 
-  // Controls and pointer fade out after a moment without movement.
-  function wake() {
-    for (const el of [bar, exitButton, stripTab, ...arrows]) style(el, { opacity: "1", pointerEvents: "auto" });
-    host.style.cursor = "";
+  // The bar, arrows, video controls and pointer. Only moving the mouse brings
+  // them up: changing what is on screen never does.
+  function setControls(on) {
+    awake = on;
+    for (const el of [bar, exitButton, stripTab, ...arrows]) {
+      style(el, { opacity: on ? "1" : "0", pointerEvents: on ? "auto" : "none" });
+    }
+    for (const video of stage.querySelectorAll("video")) video.controls = on;
+    host.style.cursor = on ? "" : "none";
+  }
+
+  // They stay while the mouse rests on a button or on the video's own controls.
+  function inUse() {
+    if (held || host.shadowRoot.querySelector("button:hover")) return true;
+    return isVideo(current) && current.matches(":hover") && pointer.top > current.getBoundingClientRect().bottom - 45;
+  }
+
+  function rest() {
     clearTimeout(idleTimer);
+    // With nothing to show they stay, as the way to change the filters.
     if (grid || menuOpen() || !media.length) return;
-    idleTimer = setTimeout(function hide() {
-      if (grid || menuOpen()) return;
-      // Stay visible while the mouse rests on a button.
-      if (host.shadowRoot.querySelector("button:hover")) {
-        idleTimer = setTimeout(hide, 1000);
-        return;
-      }
-      const fading = [bar, exitButton, ...arrows, ...(settings.strip ? [] : [stripTab])];
-      for (const el of fading) style(el, { opacity: "0", pointerEvents: "none" });
-      host.style.cursor = "none";
-    }, 2500);
+    if (inUse()) idleTimer = setTimeout(rest, 1000);
+    else setControls(false);
+  }
+
+  function wake() {
+    clearTimeout(idleTimer);
+    setControls(true);
+    idleTimer = setTimeout(rest, 2500);
+  }
+
+  function onMove(e) {
+    // Browsers also report a move when the page changes under a still mouse, so
+    // only a new position counts.
+    const moved = pointer && (e.screenX !== pointer.x || e.screenY !== pointer.y);
+    pointer = { x: e.screenX, y: e.screenY, top: e.clientY };
+    held = e.buttons > 0;
+    if (moved) wake();
   }
 
   const BUTTON = {
@@ -819,6 +872,12 @@
     return el;
   }
 
+  // Dims a row while it has no effect.
+  function usedWhen(el, used) {
+    syncs.push(() => { el.style.opacity = used() ? "1" : "0.45"; });
+    return el;
+  }
+
   function buildPanel() {
     syncs.length = 0;
     menuShown = false;
@@ -838,10 +897,11 @@
       choice("Show", SHOWS, "show", (show) => { save({ show }); refilter(); }),
       choice("Orientation", ORIENTATIONS, "orientation", (orientation) => { save({ orientation }); refilter(); }),
       choice("Size (S)", SIZES, "size", setSize),
-      choice("After a video", ENDS, "end", setEnd),
+      toggle("Auto-scroll", "auto", setAuto),
+      usedWhen(choice("Videos move on", STEPS, "videoStep", (videoStep) => { save({ videoStep }); retime(); }), () => settings.auto),
+      slider("Time per slide", SECONDS, "seconds", (seconds) => { save({ seconds }); schedule(); }),
+      usedWhen(toggle("Loop videos", "loop", retime), () => !settings.auto),
       choice("Fade", FADES, "fade", (fade) => { save({ fade }); schedule(); }),
-      slider("Time per image", SECONDS, "seconds", (seconds) => { save({ seconds }); schedule(); }),
-      toggle("Auto-scroll pictures", "advance", schedule),
       toggle("Video sound", "sound", (on) => {
         muteBlocked = false;
         problem = "";
@@ -952,7 +1012,6 @@
     e.stopImmediatePropagation();
     // A held G must not open and close over and over.
     if (e.repeat && e.key.toLowerCase() === "g") return;
-    wake();
     action();
   }
 
@@ -988,6 +1047,8 @@
     problem = "";
     menuWasOpen = muteBlocked = false;
     current = pending = grid = null;
+    awake = held = false;
+    pointer = null;
     previousState = windowStateBefore;
     previousFocus = document.activeElement;
 
@@ -1003,7 +1064,10 @@
     for (const type of ["click", "mousedown", "mouseup", "pointerdown", "pointerup", "dblclick"]) {
       host.addEventListener(type, (e) => e.stopPropagation());
     }
-    host.addEventListener("mousemove", wake);
+    host.addEventListener("mousemove", onMove);
+    host.addEventListener("pointerdown", () => { held = true; }, true);
+    host.addEventListener("pointerup", () => { held = false; }, true);
+    setControls(false); // before it is on the page, so nothing flashes up
     window.addEventListener("keydown", onKey, true);
     // Leaving the page restores the window.
     const onPageHide = () => close();
