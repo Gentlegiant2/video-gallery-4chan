@@ -20,6 +20,7 @@
   const warm = new Map(); // videos loaded ahead of time, hidden in the stage, by address
   let grid, tiles, watcher, all, media, index, settings, previousState, previousFocus, failed;
   let timer, idleTimer, token = 0, problem = "";
+  let browsing = false; // someone is scrolling through the strip by hand
   let late = false; // sizes came in while the gallery view was open
   let played = 0; // how long the video on screen has actually been playing, in ms
   let awake = false, held = false, pointer = null; // controls on screen; mouse button down; where the mouse is
@@ -103,7 +104,7 @@
     }
     const top = strip.scrollTop;
     applyFilters();
-    strip.scrollTop = top;
+    if (browsing) strip.scrollTop = top;
   }
 
   // Filters at once on the sizes the page gave. Files it gave none for are read
@@ -541,6 +542,7 @@
     stripWatcher = lazyLoader(strip);
     for (const [i, entry] of media.entries()) {
       const tile = tileFor(entry, "96px", () => {
+        browsing = false;
         show(i);
         host.focus({ preventScroll: true });
       });
@@ -549,21 +551,23 @@
     }
   }
 
-  // Highlights the file on screen and scrolls the strip to it.
+  // Highlights the file on screen and puts it in the middle of the strip.
   function markStrip() {
     if (stripMedia !== media) return;
     const tile = strip.children[index];
-    const inView = (el) => el.offsetTop + el.offsetHeight > strip.scrollTop && el.offsetTop < strip.scrollTop + strip.clientHeight;
-    // Don't pull the list away from someone who has scrolled it elsewhere.
-    const browsing = strip.matches(":hover") && stripMarked && !inView(stripMarked);
+    const fresh = !stripMarked; // a new list jumps there instead of scrolling
     if (stripMarked) stripMarked.style.borderColor = "transparent";
     stripMarked = tile;
     if (!tile) return;
     tile.style.borderColor = "#4da3ff";
-    if (browsing) return;
-    const bottom = tile.offsetTop + tile.offsetHeight;
-    if (tile.offsetTop < strip.scrollTop) strip.scrollTop = tile.offsetTop - 6;
-    else if (bottom > strip.scrollTop + strip.clientHeight) strip.scrollTop = bottom - strip.clientHeight + 6;
+    centreStrip(fresh);
+  }
+
+  function centreStrip(atOnce) {
+    // Don't pull the list away from someone who is scrolling through it.
+    if (!stripMarked || (browsing && strip.matches(":hover"))) return;
+    const top = stripMarked.offsetTop + stripMarked.offsetHeight / 2 - strip.clientHeight / 2;
+    strip.scrollTo({ top, behavior: atOnce ? "instant" : "smooth" });
   }
 
   // Makes room for the strip: the video, arrows and controls all move left of it.
@@ -994,10 +998,17 @@
     });
     strip = make("div", {
       position: "absolute", top: "0", right: "0", bottom: "0", width: `${STRIP}px`, boxSizing: "border-box",
-      display: "flex", flexDirection: "column", gap: "6px", padding: "6px", overflowY: "auto", scrollBehavior: "smooth",
+      display: "flex", flexDirection: "column", gap: "6px", padding: "calc(50vh - 48px) 6px", overflowY: "auto",
       transform: "translateX(100%)", visibility: "hidden", transition: "transform 0.22s ease, visibility 0.22s",
       overscrollBehavior: "contain", background: "#0b0d10", borderLeft: "1px solid #3a4452", cursor: "default",
       scrollbarWidth: "thin", scrollbarColor: "#3a4452 #0b0d10",
+    });
+    strip.addEventListener("wheel", () => { browsing = true; }, { passive: true });
+    strip.addEventListener("pointerdown", (e) => { if (e.target === strip) browsing = true; }); // its scrollbar
+    strip.addEventListener("mouseleave", () => {
+      if (!browsing) return;
+      browsing = false;
+      centreStrip();
     });
     stripTab = button("›", "", () => setStrip(!settings.strip), {
       position: "absolute", top: "64px", right: "0", width: "18px", height: "48px", padding: "0", display: "none",
@@ -1051,6 +1062,7 @@
     e.stopImmediatePropagation();
     // A held G must not open and close over and over.
     if (e.repeat && e.key.toLowerCase() === "g") return;
+    browsing = false;
     action();
   }
 
@@ -1086,7 +1098,7 @@
     problem = "";
     menuWasOpen = muteBlocked = false;
     current = pending = grid = null;
-    awake = held = late = false;
+    awake = held = late = browsing = false;
     pointer = null;
     previousState = windowStateBefore;
     previousFocus = document.activeElement;
@@ -1108,6 +1120,8 @@
     host.addEventListener("pointerup", () => { held = false; }, true);
     setControls(false); // before it is on the page, so nothing flashes up
     window.addEventListener("keydown", onKey, true);
+    const onResize = () => centreStrip(true);
+    window.addEventListener("resize", onResize);
     // Leaving the page restores the window.
     const onPageHide = () => close();
     window.addEventListener("pagehide", onPageHide);
@@ -1128,6 +1142,7 @@
       document.removeEventListener("play", hush, true);
       window.removeEventListener("keydown", onKey, true);
       window.removeEventListener("pagehide", onPageHide);
+      window.removeEventListener("resize", onResize);
     };
 
     document.documentElement.append(host);
