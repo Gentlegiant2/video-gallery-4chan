@@ -20,6 +20,7 @@
   const warm = new Map(); // videos loaded ahead of time, hidden in the stage, by address
   let grid, tiles, watcher, all, media, index, settings, previousState, previousFocus, failed;
   let timer, idleTimer, token = 0, problem = "";
+  let late = false; // sizes came in while the gallery view was open
   let played = 0; // how long the video on screen has actually been playing, in ms
   let awake = false, held = false, pointer = null; // controls on screen; mouse button down; where the mouse is
 
@@ -73,26 +74,15 @@
     el.src = entry.url;
   });
 
-  // Applies Show and Orientation, staying on the same file if it still matches.
-  async function refilter() {
-    const mine = ++filtering;
-    if (settings.orientation !== "any") {
-      const queue = all.filter((entry) => wantedType(entry) && !entry.width);
-      if (queue.length) {
-        problem = "checking sizes…";
-        update();
-        await Promise.all(Array.from({ length: 6 }, async () => {
-          while (queue.length && host && mine === filtering) await measure(queue.shift());
-        }));
-        if (mine !== filtering || !host) return;
-        problem = "";
-      }
-    }
+  // Shows what matches Show and Orientation, staying on the same file if it does.
+  function applyFilters() {
     const shown = item();
     media = all.filter(matches);
     index = Math.max(media.indexOf(shown), 0);
     layout();
-    if (media.length && item() === current?.entry) {
+    if (media.length && item() === pending?.entry) {
+      update(); // already on its way
+    } else if (media.length && item() === current?.entry) {
       token++; // drops a file that was still loading
       discard(pending);
       pending = null;
@@ -102,6 +92,51 @@
     } else {
       show(index);
     }
+  }
+
+  // Adds files whose size has only just been learned.
+  function addLate() {
+    if (all.filter(matches).length === media.length) return;
+    if (grid) {
+      late = true; // added on the way out of the gallery view
+      return;
+    }
+    const top = strip.scrollTop;
+    applyFilters();
+    strip.scrollTop = top;
+  }
+
+  // Filters at once on the sizes the page gave. Files it gave none for are read
+  // afterwards, without holding anything up.
+  async function refilter() {
+    const mine = ++filtering;
+    const unknown = settings.orientation === "any" ? [] :
+      all.filter((entry) => wantedType(entry) && !entry.width && !entry.unreadable);
+    applyFilters();
+    if (!unknown.length) return;
+    const stale = () => mine !== filtering || !host;
+    const checking = "checking sizes…";
+    if (!media.length) {
+      problem = checking;
+      update();
+    }
+    await Promise.all(Array.from({ length: 4 }, async () => {
+      while (unknown.length && !stale()) {
+        // The video on screen goes first.
+        if (current && !comfortable(current)) {
+          await new Promise((done) => setTimeout(done, 200));
+          continue;
+        }
+        const entry = unknown.shift();
+        await measure(entry);
+        entry.unreadable = !entry.width;
+        if (!stale() && !media.length) addLate(); // show the first match right away
+      }
+    }));
+    if (stale()) return;
+    if (problem === checking) problem = "";
+    addLate();
+    update();
   }
 
   // Nothing matches the filters: say so, and leave the menu there to change them.
@@ -630,6 +665,10 @@
     grid = null;
     layout();
     if (media.length) setControls(false);
+    if (late) {
+      late = false;
+      setTimeout(() => host && !grid && addLate()); // after the picked file is shown
+    }
   }
 
   // Back to the viewer on whatever is highlighted.
@@ -1047,7 +1086,7 @@
     problem = "";
     menuWasOpen = muteBlocked = false;
     current = pending = grid = null;
-    awake = held = false;
+    awake = held = late = false;
     pointer = null;
     previousState = windowStateBefore;
     previousFocus = document.activeElement;

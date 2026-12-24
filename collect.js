@@ -8,10 +8,21 @@
   const typeOf = (path) =>
     /\.(mp4|webm)$/i.test(path) ? "video" : /\.(jpe?g|png)$/i.test(path) ? "image" : null;
 
-  // 4chan writes the size after each file name: "(179 KB, 530x449)".
+  // 4chan writes the resolution by each file name: "(179 KB, 530x449)". Add-ons
+  // put more on that line, so it is found by the file size in front of it.
   const stated = (el) => {
-    const m = el.closest(".file")?.querySelector(".fileText")?.textContent.match(/(\d+)x(\d+)\)\s*$/);
+    const line = el.closest(".file")?.querySelector(".fileText")?.textContent;
+    const m = line?.match(/[KMG]i?B,\s*(\d+)\s*[x\u00d7]\s*(\d+)/i);
     return m ? [Number(m[1]), Number(m[2])] : null;
+  };
+
+  // A thumbnail has the same shape as its file, which is all that sorting by
+  // orientation needs. Spoiler and "file deleted" pictures say nothing.
+  const shape = (img) => {
+    if (!img || /spoiler|deleted/i.test(img.getAttribute("src")) || img.closest(".imgspoiler")) return null;
+    const width = img.naturalWidth || parseFloat(img.style.width) || Number(img.getAttribute("width"));
+    const height = img.naturalHeight || parseFloat(img.style.height) || Number(img.getAttribute("height"));
+    return width && height && Math.max(width, height) >= 50 ? [width, height] : null;
   };
 
   const add = (address, thumb, known, size) => {
@@ -43,7 +54,8 @@
     for (const el of document.querySelectorAll("a[href], video, img, .postMessage")) {
       if (el.closest("#video-gallery-host")) continue;
       if (el.localName === "a") {
-        add(el.getAttribute("href"), el.querySelector("img")?.src, null, stated(el));
+        const thumb = el.querySelector("img");
+        add(el.getAttribute("href"), thumb?.src, null, stated(el) || shape(thumb));
       } else if (el.localName === "img") {
         // A picture shown on the page itself. Small ones are thumbnails, banners
         // and icons, and a thumbnail that links to a file is covered by the link.
