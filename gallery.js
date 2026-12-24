@@ -7,14 +7,15 @@
   };
   const SHOWS = [["video", "Videos"], ["image", "Images"], ["both", "Both"]];
   const ORIENTATIONS = [["any", "Any"], ["horizontal", "Horizontal"], ["vertical", "Vertical"]];
-  const SIZES = [["fit", "Fit screen"], ["actual", "Actual size"], ["stretch", "Stretch to fill"]];
+  const SIZES = [["fit", "Fit"], ["actual", "Actual"], ["stretch", "Stretch"]];
   const STRIP = 150; // width of the thumbnail column on the right
   const SECONDS = [1, 2, 3, 5, 8, 10, 15, 20, 30, 60];
-  const FADES = [[0, "Off"], [0.2, "Very fast"], [0.5, "Fast"], [1, "Medium"], [2, "Slow"], [3, "Very slow"]];
+  const FADES = [[0, "Off"], [0.2, "0.2 s"], [0.5, "0.5 s"], [1, "1 s"], [2, "2 s"], [3, "3 s"]];
 
   let host, stage, current, pending, bar, status, playButton, arrows, exitButton, cleanup;
-  let menu, menuButton, sizeSelect, menuWasOpen, muteBlocked, notice, empty, filtering = 0;
-  let strip, stripTab, stripBox, stripMedia, stripWatcher, stripMarked;
+  let menu, menuButton, menuShown, menuWasOpen, muteBlocked, notice, empty, filtering = 0;
+  let strip, stripTab, stripMedia, stripWatcher, stripMarked;
+  const syncs = []; // each option in the panel redraws itself from the settings
   let grid, tiles, watcher, all, media, index, settings, previousState, previousFocus, failed;
   let timer, idleTimer, token = 0, problem = "";
 
@@ -365,11 +366,12 @@
   function layout() {
     const open = settings.strip && !grid && media.length > 0;
     const width = open ? STRIP : 0;
-    strip.style.display = open ? "flex" : "none";
+    strip.style.transform = open ? "none" : "translateX(100%)";
+    strip.style.visibility = open ? "visible" : "hidden";
     stage.style.right = empty.style.right = `${width}px`;
     arrows[1].style.right = `${width + 10}px`;
     exitButton.style.right = `${width + 12}px`;
-    bar.style.left = notice.style.left = `calc(50% - ${width / 2}px)`;
+    bar.style.left = notice.style.left = menu.style.left = `calc(50% - ${width / 2}px)`;
     stripTab.style.display = grid || !media.length ? "none" : "block";
     stripTab.style.right = `${width}px`;
     stripTab.textContent = open ? "›" : "‹";
@@ -381,7 +383,7 @@
 
   function setStrip(on) {
     save({ strip: on });
-    stripBox.checked = on;
+    syncMenu();
     layout();
     wake();
   }
@@ -404,7 +406,7 @@
 
     grid = make("div", {
       position: "absolute", inset: "0", overflowY: "auto", background: "#0b0d10", color: "#eee",
-      outline: "none", padding: "60px 24px 24px", scrollbarColor: "#3a4452 #0b0d10",
+      outline: "none", padding: "60px 24px 24px", scrollbarColor: "#3a4452 #0b0d10", scrollBehavior: "smooth",
     }, { tabIndex: -1 });
     const wrap = make("div", {
       display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(220px, 1fr))", gap: "10px",
@@ -414,7 +416,7 @@
       position: "absolute", top: "12px", left: "24px", display: "flex", gap: "14px", alignItems: "center",
       font: "13px system-ui, sans-serif", color: "#eee",
     });
-    header.append(button("‹ Back to viewer", "Back (G)", closeGrid),
+    header.append(button("‹ Back to viewer", "Back (V)", closeGrid),
                   make("span", {}, { textContent: `${media.length} ${media.every((m) => m.type === "video") ? "videos" : "items"}` }));
 
     watcher = lazyLoader(grid);
@@ -437,19 +439,26 @@
     host.style.cursor = "";
 
     layout();
+    fadeIn(grid);
+    fadeIn(header);
 
     select(index);
     grid.focus({ preventScroll: true });
   }
 
   function removeGrid() {
+    const old = grid;
+    const header = old.header;
     watcher.disconnect();
-    for (const video of grid.querySelectorAll("video")) {
-      video.removeAttribute("src");
-      video.load();
-    }
-    grid.header.remove();
-    grid.remove();
+    for (const el of [old, header]) style(el, { opacity: "0", pointerEvents: "none" });
+    setTimeout(() => {
+      for (const video of old.querySelectorAll("video")) {
+        video.removeAttribute("src");
+        video.load();
+      }
+      header.remove();
+      old.remove();
+    }, 180);
     grid = null;
     layout();
     wake();
@@ -478,11 +487,13 @@
       Home: () => select(0),
       End: () => select(tiles.length - 1),
       Enter: () => tiles[index].click(),
-      g: closeGrid,
+      g: close,
+      v: closeGrid,
       Escape: close,
     };
     // Other keys (Page Up, Page Down) keep their normal job of scrolling.
     e.stopImmediatePropagation();
+    if (e.repeat && e.key.toLowerCase() === "g") return;
     const action = actions[e.key.length === 1 ? e.key.toLowerCase() : e.key];
     if (!action) return;
     e.preventDefault();
@@ -534,21 +545,35 @@
     update();
   }
 
-  // ---------- options menu ----------
+  // ---------- options panel ----------
 
-  const menuOpen = () => menu.style.display !== "none";
+  const menuOpen = () => menuShown;
 
-  function toggleMenu(open = !menuOpen()) {
-    menu.style.display = open ? "flex" : "none";
-    menuButton.textContent = open ? "☰ Options ▴" : "☰ Options ▾";
+  function toggleMenu(open = !menuShown) {
+    menuShown = open;
+    style(menu, {
+      opacity: open ? "1" : "0", visibility: open ? "visible" : "hidden", pointerEvents: open ? "auto" : "none",
+      transform: `translate(-50%, -50%) scale(${open ? 1 : 0.95})`,
+    });
+    menuButton.style.background = open ? "#2f6fb3" : BUTTON.background;
     wake();
+  }
+
+  function syncMenu() {
+    for (const sync of syncs) sync();
   }
 
   function setSize(size) {
     save({ size });
-    sizeSelect.value = size;
+    syncMenu();
     if (current) fit(current);
     if (pending) fit(pending);
+  }
+
+  function fadeIn(el) {
+    style(el, { opacity: "0", transition: "opacity 0.18s ease" });
+    el.getBoundingClientRect(); // apply the starting opacity first
+    el.style.opacity = "1";
   }
 
   // Controls and pointer fade out after a moment without movement.
@@ -559,8 +584,8 @@
     if (grid || menuOpen() || !media.length) return;
     idleTimer = setTimeout(function hide() {
       if (grid || menuOpen()) return;
-      // Stay visible while the mouse rests on a control or a menu is in use.
-      if (host.shadowRoot.querySelector("select:focus, button:hover, label:hover, select:hover")) {
+      // Stay visible while the mouse rests on a button.
+      if (host.shadowRoot.querySelector("button:hover")) {
         idleTimer = setTimeout(hide, 1000);
         return;
       }
@@ -581,33 +606,108 @@
     return el;
   }
 
-  const ROW = { display: "flex", justifyContent: "space-between", alignItems: "center", gap: "20px", cursor: "pointer" };
-
-  function dropdown(text, choices, key, onChange) {
-    const label = make("label", ROW, { textContent: text });
-    const select = make("select", { ...BUTTON, padding: "3px 4px" });
-    for (const [value, name] of choices) select.add(new Option(name, value));
-    select.value = String(settings[key]);
-    select.addEventListener("change", () => {
-      onChange(typeof DEFAULTS[key] === "number" ? Number(select.value) : select.value);
-      host.focus({ preventScroll: true });
-    });
-    label.append(select);
-    return label;
+  function row(text, control) {
+    const el = make("div", { display: "flex", justifyContent: "space-between", alignItems: "center", gap: "24px", minHeight: "30px" });
+    el.append(make("span", {}, { textContent: text }), control);
+    return el;
   }
 
-  function checkbox(text, key, onChange) {
-    const label = make("label", ROW, { textContent: text });
-    const box = make("input", { margin: "0", width: "16px", height: "16px", accentColor: "#4da3ff" },
-                     { type: "checkbox", checked: settings[key] });
-    box.addEventListener("change", () => {
-      save({ [key]: box.checked });
-      onChange?.(box.checked);
-      update();
-      host.focus({ preventScroll: true });
+  // A row of buttons, one of them lit.
+  function choice(text, choices, key, onChange) {
+    const group = make("div", { display: "flex", gap: "2px", padding: "2px", borderRadius: "9px", background: "#1a2029" });
+    const parts = choices.map(([value, name]) => {
+      const part = button(name, `${text}: ${name}`, () => {
+        onChange(value);
+        syncMenu();
+      }, { border: "0", borderRadius: "7px", padding: "5px 11px", background: "transparent" });
+      group.append(part);
+      return [value, part];
     });
-    label.append(box);
-    return label;
+    syncs.push(() => {
+      for (const [value, part] of parts) {
+        const on = settings[key] === value;
+        part.style.background = on ? "#2f6fb3" : "transparent";
+        part.setAttribute("aria-pressed", String(on));
+      }
+    });
+    return row(text, group);
+  }
+
+  function slider(text, values, key, onChange) {
+    const shown = make("span", { minWidth: "34px", textAlign: "right" });
+    const range = make("input", { width: "180px", margin: "0", accentColor: "#4da3ff", cursor: "pointer" },
+                       { type: "range", min: "0", max: String(values.length - 1), step: "1", title: text });
+    range.addEventListener("input", () => {
+      onChange(values[Number(range.value)]);
+      syncMenu();
+    });
+    range.addEventListener("change", () => host.focus({ preventScroll: true }));
+    syncs.push(() => {
+      range.value = String(values.indexOf(settings[key]));
+      shown.textContent = `${settings[key]} s`;
+    });
+    const group = make("div", { display: "flex", gap: "10px", alignItems: "center" });
+    group.append(range, shown);
+    return row(text, group);
+  }
+
+  function toggle(text, key, onChange) {
+    const knob = make("span", {
+      position: "absolute", top: "3px", left: "3px", width: "16px", height: "16px", borderRadius: "50%",
+      background: "#fff", transition: "transform 0.16s ease",
+    });
+    const track = button("", text, () => {
+      const on = !settings[key];
+      save({ [key]: on });
+      onChange?.(on);
+      syncMenu();
+      update();
+    }, { position: "relative", width: "40px", height: "22px", padding: "0", border: "0", borderRadius: "11px" });
+    track.setAttribute("role", "switch");
+    track.append(knob);
+    syncs.push(() => {
+      track.style.background = settings[key] ? "#2f6fb3" : "#39424f";
+      knob.style.transform = settings[key] ? "translateX(18px)" : "none";
+      track.setAttribute("aria-checked", String(settings[key]));
+    });
+    const el = row(text, track);
+    el.style.cursor = "pointer";
+    el.addEventListener("click", (e) => { if (!track.contains(e.target)) track.click(); });
+    return el;
+  }
+
+  function buildPanel() {
+    syncs.length = 0;
+    menuShown = false;
+    menu = make("div", {
+      position: "absolute", left: "50%", top: "50%", zIndex: "2", display: "flex", flexDirection: "column", gap: "8px",
+      width: "max-content", maxHeight: "calc(100% - 130px)", overflowY: "auto", padding: "14px 18px 16px",
+      borderRadius: "14px", background: "rgba(14,17,22,0.96)", border: "1px solid #3a4452",
+      boxShadow: "0 18px 50px rgba(0,0,0,0.6)", color: "#eee", font: "13px system-ui, sans-serif", cursor: "default",
+      opacity: "0", visibility: "hidden", pointerEvents: "none", transform: "translate(-50%, -50%) scale(0.95)",
+      transition: "opacity 0.16s ease, transform 0.16s ease, visibility 0.16s, left 0.22s ease",
+    });
+    const head = row("Options", button("✕", "Close options (Esc)", () => toggleMenu(false),
+                                       { border: "0", background: "transparent", padding: "3px 8px" }));
+    style(head, { font: "600 15px system-ui, sans-serif", paddingBottom: "6px", borderBottom: "1px solid #2b333f" });
+    menu.append(
+      head,
+      choice("Show", SHOWS, "show", (show) => { save({ show }); refilter(); }),
+      choice("Orientation", ORIENTATIONS, "orientation", (orientation) => { save({ orientation }); refilter(); }),
+      choice("Size (S)", SIZES, "size", setSize),
+      choice("Fade", FADES, "fade", (fade) => { save({ fade }); schedule(); }),
+      slider("Time per image", SECONDS, "seconds", (seconds) => { save({ seconds }); schedule(); }),
+      toggle("Auto-scroll to next", "advance", schedule),
+      toggle("Video sound", "sound", (on) => {
+        muteBlocked = false;
+        problem = "";
+        if (isVideo(current)) current.muted = !on;
+      }),
+      toggle("Arrows", "arrows"),
+      toggle("Thumbnail strip (T)", "strip", setStrip),
+    );
+    syncMenu();
+    return menu;
   }
 
   function buildControls(root) {
@@ -615,7 +715,7 @@
       () => (step > 0 ? advance() : show(index - 1)), {
         position: "absolute", top: "50%", [side]: "10px", transform: "translateY(-50%)",
         width: "30px", height: "44px", padding: "0", font: "22px system-ui, sans-serif",
-        background: "rgba(0,0,0,0.55)", transition: "opacity 0.3s",
+        background: "rgba(0,0,0,0.55)", transition: "opacity 0.3s ease, right 0.22s ease",
       });
     arrows = [arrow("left", "‹", -1), arrow("right", "›", 1)];
 
@@ -623,69 +723,51 @@
       position: "absolute", left: "50%", top: "12px", transform: "translateX(-50%)",
       display: "flex", gap: "14px", alignItems: "center", whiteSpace: "nowrap",
       padding: "8px 14px", borderRadius: "12px", background: "rgba(10,12,15,0.85)", color: "#eee",
-      font: "13px system-ui, sans-serif", transition: "opacity 0.3s",
+      font: "13px system-ui, sans-serif", transition: "opacity 0.3s ease, left 0.22s ease",
     });
     status = make("span", { minWidth: "56px", textAlign: "center" });
     notice = make("div", {
       position: "absolute", left: "50%", bottom: "70px", transform: "translateX(-50%)", display: "none",
       padding: "6px 12px", borderRadius: "8px", background: "rgba(10,12,15,0.85)", color: "#eee",
-      font: "13px system-ui, sans-serif", whiteSpace: "nowrap", pointerEvents: "none",
+      font: "13px system-ui, sans-serif", whiteSpace: "nowrap", pointerEvents: "none", transition: "left 0.22s ease",
     });
     empty = make("div", {
       position: "absolute", inset: "0", display: "grid", placeItems: "center", color: "#eee",
-      font: "16px system-ui, sans-serif", pointerEvents: "none",
+      font: "16px system-ui, sans-serif", pointerEvents: "none", transition: "right 0.22s ease",
     });
     playButton = button("", "Play or pause (Space)", togglePlay, { minWidth: "84px" });
 
-    menu = make("div", {
-      position: "absolute", top: "calc(100% + 6px)", right: "0", display: "none", flexDirection: "column",
-      gap: "10px", padding: "12px 14px", borderRadius: "12px", background: "rgba(10,12,15,0.95)",
-      border: "1px solid #3a4452",
-    });
-    const size = dropdown("Size (S)", SIZES, "size", setSize);
-    sizeSelect = size.querySelector("select");
-    menu.append(
-      dropdown("Show", SHOWS, "show", (show) => { save({ show }); refilter(); }),
-      dropdown("Orientation", ORIENTATIONS, "orientation", (orientation) => { save({ orientation }); refilter(); }),
-      size,
-      checkbox("Auto-scroll to next", "advance", schedule),
-      dropdown("Time per image", SECONDS.map((s) => [s, `${s} s`]), "seconds", (seconds) => { save({ seconds }); schedule(); }),
-      dropdown("Fade", FADES, "fade", (fade) => { save({ fade }); schedule(); }),
-      checkbox("Video sound", "sound", (on) => {
-        muteBlocked = false;
-        problem = "";
-        if (isVideo(current)) current.muted = !on;
-      }),
-      checkbox("Arrows", "arrows"),
-    );
-    const stripRow = checkbox("Thumbnail strip (T)", "strip", setStrip);
-    stripBox = stripRow.querySelector("input");
-    menu.append(stripRow);
-    menuButton = button("☰ Options ▾", "Options", () => toggleMenu());
+    menuButton = button("☰ Options", "Options", () => toggleMenu());
 
     bar.append(
       status,
-      button("▦ Gallery", "Gallery view (G)", () => { toggleMenu(false); openGrid(); }),
+      button("▦ Gallery", "Gallery view (V)", () => { toggleMenu(false); openGrid(); }),
       playButton,
       menuButton,
-      menu,
     );
-    exitButton = button("✕", "Close (Esc)", close, {
+    exitButton = button("✕", "Close (G or Esc)", close, {
       position: "absolute", top: "12px", right: "12px", width: "36px", height: "36px", padding: "0",
-      font: "18px system-ui, sans-serif", background: "rgba(0,0,0,0.65)", transition: "opacity 0.3s",
+      font: "18px system-ui, sans-serif", background: "rgba(0,0,0,0.65)", transition: "opacity 0.3s ease, right 0.22s ease",
     });
     strip = make("div", {
       position: "absolute", top: "0", right: "0", bottom: "0", width: `${STRIP}px`, boxSizing: "border-box",
-      display: "none", flexDirection: "column", gap: "6px", padding: "6px", overflowY: "auto",
+      display: "flex", flexDirection: "column", gap: "6px", padding: "6px", overflowY: "auto", scrollBehavior: "smooth",
+      transform: "translateX(100%)", visibility: "hidden", transition: "transform 0.22s ease, visibility 0.22s",
       overscrollBehavior: "contain", background: "#0b0d10", borderLeft: "1px solid #3a4452", cursor: "default",
       scrollbarWidth: "thin", scrollbarColor: "#3a4452 #0b0d10",
     });
     stripTab = button("›", "", () => setStrip(!settings.strip), {
       position: "absolute", top: "64px", right: "0", width: "18px", height: "48px", padding: "0", display: "none",
-      borderRight: "0", borderRadius: "8px 0 0 8px", font: "16px system-ui, sans-serif", transition: "opacity 0.3s",
+      borderRight: "0", borderRadius: "8px 0 0 8px", font: "16px system-ui, sans-serif",
+      transition: "opacity 0.3s ease, right 0.22s ease",
     });
-    bar.style.zIndex = "1"; // the open menu stays above the strip
-    root.append(empty, notice, ...arrows, bar, exitButton, strip, stripTab);
+    const sheet = make("style", {}, { textContent: `
+      button { transition: filter 0.12s ease, background-color 0.15s ease; }
+      button:hover { filter: brightness(1.3); }
+      button:active { filter: brightness(0.85); }
+      button[aria-pressed="false"]:hover { background: #2a323e !important; }
+    ` });
+    root.append(sheet, empty, notice, ...arrows, bar, exitButton, strip, stripTab, buildPanel());
 
     root.addEventListener("pointerdown", (e) => {
       menuWasOpen = menuOpen();
@@ -713,7 +795,8 @@
       Home: () => show(0),
       End: () => show(media.length - 1),
       " ": togglePlay,
-      g: openGrid,
+      g: close,
+      v: openGrid,
       t: () => setStrip(!settings.strip),
       s: () => setSize(SIZES[(SIZES.findIndex(([value]) => value === settings.size) + 1) % SIZES.length][0]),
       Escape: close,
@@ -723,6 +806,8 @@
     // Keep the website underneath from reacting to the same key.
     e.preventDefault();
     e.stopImmediatePropagation();
+    // A held G must not open and close over and over.
+    if (e.repeat && e.key.toLowerCase() === "g") return;
     wake();
     action();
   }
@@ -764,7 +849,7 @@
     host = make("div", { all: "initial", position: "fixed", inset: "0", zIndex: "2147483647", background: "#000" },
                 { id: "video-gallery-host", tabIndex: -1 });
     const root = host.attachShadow({ mode: "open" });
-    stage = make("div", { position: "absolute", inset: "0", containerType: "size", overflow: "hidden" });
+    stage = make("div", { position: "absolute", inset: "0", containerType: "size", overflow: "hidden", transition: "right 0.22s ease" });
     closeOnEmptyClick(stage);
     root.append(stage);
     buildControls(root);
@@ -798,6 +883,7 @@
     };
 
     document.documentElement.append(host);
+    fadeIn(host);
     host.focus({ preventScroll: true });
     refilter();
   }

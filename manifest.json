@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Video Gallery for 4chan",
-  "version": "1.3",
+  "version": "1.4",
   "description": "Fullscreen gallery and player for every MP4, WebM, JPEG and PNG linked on a tab.",
   "icons": {
     "48": "icon-48.png",
@@ -27,6 +27,14 @@
     "activeTab",
     "scripting",
     "storage"
+  ],
+  "host_permissions": ["*://boards.4chan.org/*", "*://boards.4channel.org/*"],
+  "content_scripts": [
+    {
+      "matches": ["*://boards.4chan.org/*", "*://boards.4channel.org/*"],
+      "js": ["hotkey.js"],
+      "run_at": "document_start"
+    }
   ],
   "background": {
     "scripts": [

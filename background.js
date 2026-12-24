@@ -1,4 +1,5 @@
-// Toolbar click: collect the videos on the page and open the gallery.
+// Toolbar click, Alt+Shift+V or G: collect the files on the page and open the
+// gallery.
 
 const busy = new Set();
 
@@ -44,9 +45,17 @@ async function openGallery(tab) {
   }
 }
 
-browser.action.onClicked.addListener(openGallery);
+// The G key works on these sites.
+const SITES = browser.runtime.getManifest().host_permissions;
+
+browser.action.onClicked.addListener((tab) => {
+  // Firefox only asks if access is missing, and only straight from a click.
+  browser.permissions.request({ origins: SITES }).catch(() => {});
+  openGallery(tab);
+});
 
 browser.runtime.onMessage.addListener((message, sender) => {
+  if (message.type === "open") openGallery(sender.tab);
   if (message.type === "closed" && message.previousState && browser.windows) {
     browser.windows.update(sender.tab.windowId, { state: message.previousState });
   }
