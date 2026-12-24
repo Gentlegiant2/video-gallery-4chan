@@ -3,16 +3,18 @@
   if (window.__videoGallery) return;
 
   const DEFAULTS = {
-    fade: 0, playing: true, advance: true, show: "video", orientation: "any", size: "fit", seconds: 5, arrows: true, sound: true,
+    fade: 0, playing: true, advance: true, show: "video", orientation: "any", size: "fit", seconds: 5, arrows: true, sound: true, strip: true,
   };
   const SHOWS = [["video", "Videos"], ["image", "Images"], ["both", "Both"]];
   const ORIENTATIONS = [["any", "Any"], ["horizontal", "Horizontal"], ["vertical", "Vertical"]];
   const SIZES = [["fit", "Fit screen"], ["actual", "Actual size"], ["stretch", "Stretch to fill"]];
+  const STRIP = 150; // width of the thumbnail column on the right
   const SECONDS = [1, 2, 3, 5, 8, 10, 15, 20, 30, 60];
   const FADES = [[0, "Off"], [0.2, "Very fast"], [0.5, "Fast"], [1, "Medium"], [2, "Slow"], [3, "Very slow"]];
 
   let host, stage, current, pending, bar, status, playButton, arrows, exitButton, cleanup;
   let menu, menuButton, sizeSelect, menuWasOpen, muteBlocked, notice, empty, filtering = 0;
+  let strip, stripTab, stripBox, stripMedia, stripWatcher, stripMarked;
   let grid, tiles, watcher, all, media, index, settings, previousState, previousFocus, failed;
   let timer, idleTimer, token = 0, problem = "";
 
@@ -84,6 +86,7 @@
     const shown = item();
     media = all.filter(matches);
     index = Math.max(media.indexOf(shown), 0);
+    layout();
     if (media.length && item() === current?.entry) {
       token++; // drops a file that was still loading
       discard(pending);
@@ -106,6 +109,7 @@
     failed = muteBlocked = false;
     problem = "";
     index = 0;
+    layout();
     update();
     wake();
   }
@@ -162,6 +166,7 @@
     muteBlocked = false;
     const entry = item();
     const el = (pending = createElement(entry));
+    markStrip();
 
     const ready = (ok) => {
       if (mine !== token || !host || pending !== el) return;
@@ -267,7 +272,7 @@
     return extension === "mp4" ? "▶ MP4" : "▶ WebM";
   }
 
-  function thumbnail(entry) {
+  function thumbnail(entry, loader) {
     const css = { width: "100%", height: "100%", objectFit: "contain", display: "block", pointerEvents: "none" };
     // Without a preview picture, the address is filled in once the tile scrolls into view.
     const image = entry.type === "image";
@@ -276,15 +281,109 @@
       video.dataset.src = `${entry.url}#t=0.1`;
       return video;
     };
-    if (!entry.thumb && !image) return firstFrame();
+    if (!entry.thumb && !image) {
+      const video = firstFrame();
+      loader.observe(video);
+      return video;
+    }
     const picture = make("img", css, { loading: "lazy", src: entry.thumb || entry.url });
     picture.onerror = () => {
       if (image) return;
       const video = firstFrame();
       picture.replaceWith(video);
-      watcher?.observe(video);
+      loader.observe(video);
     };
     return picture;
+  }
+
+  // Gives a video without a preview picture its address once it scrolls near.
+  const lazyLoader = (root) => new IntersectionObserver((entries, observer) => {
+    for (const { isIntersecting, target } of entries) {
+      if (!isIntersecting) continue;
+      observer.unobserve(target);
+      target.src = target.dataset.src;
+    }
+  }, { root, rootMargin: "300px" });
+
+  function tileFor(entry, height, onClick) {
+    const tile = make("button", {
+      position: "relative", flex: "none", height, padding: "0", background: "#161a20", color: "#eee",
+      border: "2px solid transparent", borderRadius: "8px", overflow: "hidden", cursor: "pointer",
+    }, { type: "button" });
+    tile.append(make("span", {
+      position: "absolute", left: "6px", bottom: "6px", padding: "2px 6px", borderRadius: "5px", zIndex: "1",
+      background: "rgba(0,0,0,0.7)", font: "11px system-ui, sans-serif",
+    }, { textContent: label(entry) }));
+    tile.addEventListener("click", onClick);
+    return tile;
+  }
+
+  // ---------- thumbnail strip on the right ----------
+
+  function emptyStrip() {
+    stripWatcher?.disconnect();
+    for (const video of strip.querySelectorAll("video")) {
+      video.removeAttribute("src");
+      video.load();
+    }
+    strip.replaceChildren();
+    stripMedia = stripMarked = null;
+  }
+
+  function buildStrip() {
+    emptyStrip();
+    stripMedia = media;
+    stripWatcher = lazyLoader(strip);
+    for (const [i, entry] of media.entries()) {
+      const tile = tileFor(entry, "96px", () => {
+        show(i);
+        host.focus({ preventScroll: true });
+      });
+      strip.append(tile);
+      tile.prepend(thumbnail(entry, stripWatcher));
+    }
+  }
+
+  // Highlights the file on screen and scrolls the strip to it.
+  function markStrip() {
+    if (stripMedia !== media) return;
+    const tile = strip.children[index];
+    const inView = (el) => el.offsetTop + el.offsetHeight > strip.scrollTop && el.offsetTop < strip.scrollTop + strip.clientHeight;
+    // Don't pull the list away from someone who has scrolled it elsewhere.
+    const browsing = strip.matches(":hover") && stripMarked && !inView(stripMarked);
+    if (stripMarked) stripMarked.style.borderColor = "transparent";
+    stripMarked = tile;
+    if (!tile) return;
+    tile.style.borderColor = "#4da3ff";
+    if (browsing) return;
+    const bottom = tile.offsetTop + tile.offsetHeight;
+    if (tile.offsetTop < strip.scrollTop) strip.scrollTop = tile.offsetTop - 6;
+    else if (bottom > strip.scrollTop + strip.clientHeight) strip.scrollTop = bottom - strip.clientHeight + 6;
+  }
+
+  // Makes room for the strip: the video, arrows and controls all move left of it.
+  function layout() {
+    const open = settings.strip && !grid && media.length > 0;
+    const width = open ? STRIP : 0;
+    strip.style.display = open ? "flex" : "none";
+    stage.style.right = empty.style.right = `${width}px`;
+    arrows[1].style.right = `${width + 10}px`;
+    exitButton.style.right = `${width + 12}px`;
+    bar.style.left = notice.style.left = `calc(50% - ${width / 2}px)`;
+    stripTab.style.display = grid || !media.length ? "none" : "block";
+    stripTab.style.right = `${width}px`;
+    stripTab.textContent = open ? "›" : "‹";
+    stripTab.title = open ? "Hide thumbnails (T)" : "Show thumbnails (T)";
+    if (!open) return;
+    if (stripMedia !== media) buildStrip();
+    markStrip();
+  }
+
+  function setStrip(on) {
+    save({ strip: on });
+    stripBox.checked = on;
+    layout();
+    wake();
   }
 
   function select(i) {
@@ -318,21 +417,14 @@
     header.append(button("‹ Back to viewer", "Back (G)", closeGrid),
                   make("span", {}, { textContent: `${media.length} ${media.every((m) => m.type === "video") ? "videos" : "items"}` }));
 
+    watcher = lazyLoader(grid);
     tiles = media.map((entry, i) => {
-      const tile = make("button", {
-        position: "relative", height: "220px", padding: "0", background: "#161a20", color: "#eee",
-        border: "2px solid transparent", borderRadius: "8px", overflow: "hidden", cursor: "pointer",
-      }, { type: "button" });
-      tile.append(thumbnail(entry));
-      tile.append(make("span", {
-        position: "absolute", left: "6px", bottom: "6px", padding: "2px 6px", borderRadius: "5px",
-        background: "rgba(0,0,0,0.7)", font: "11px system-ui, sans-serif",
-      }, { textContent: label(entry) }));
-      tile.addEventListener("click", () => {
+      const tile = tileFor(entry, "220px", () => {
         removeGrid();
         show(i);
         host.focus({ preventScroll: true });
       });
+      tile.prepend(thumbnail(entry, watcher));
       return tile;
     });
     wrap.append(...tiles);
@@ -344,14 +436,7 @@
     style(exitButton, { opacity: "1", pointerEvents: "auto" });
     host.style.cursor = "";
 
-    watcher = new IntersectionObserver((entries) => {
-      for (const { isIntersecting, target } of entries) {
-        if (!isIntersecting) continue;
-        watcher.unobserve(target);
-        target.src = target.dataset.src;
-      }
-    }, { root: grid, rootMargin: "300px" });
-    for (const video of grid.querySelectorAll("video")) watcher.observe(video);
+    layout();
 
     select(index);
     grid.focus({ preventScroll: true });
@@ -366,6 +451,7 @@
     grid.header.remove();
     grid.remove();
     grid = null;
+    layout();
     wake();
   }
 
@@ -467,7 +553,7 @@
 
   // Controls and pointer fade out after a moment without movement.
   function wake() {
-    for (const el of [bar, exitButton, ...arrows]) style(el, { opacity: "1", pointerEvents: "auto" });
+    for (const el of [bar, exitButton, stripTab, ...arrows]) style(el, { opacity: "1", pointerEvents: "auto" });
     host.style.cursor = "";
     clearTimeout(idleTimer);
     if (grid || menuOpen() || !media.length) return;
@@ -478,7 +564,8 @@
         idleTimer = setTimeout(hide, 1000);
         return;
       }
-      for (const el of [bar, exitButton, ...arrows]) style(el, { opacity: "0", pointerEvents: "none" });
+      const fading = [bar, exitButton, ...arrows, ...(settings.strip ? [] : [stripTab])];
+      for (const el of fading) style(el, { opacity: "0", pointerEvents: "none" });
       host.style.cursor = "none";
     }, 2500);
   }
@@ -571,6 +658,9 @@
       }),
       checkbox("Arrows", "arrows"),
     );
+    const stripRow = checkbox("Thumbnail strip (T)", "strip", setStrip);
+    stripBox = stripRow.querySelector("input");
+    menu.append(stripRow);
     menuButton = button("☰ Options ▾", "Options", () => toggleMenu());
 
     bar.append(
@@ -584,7 +674,18 @@
       position: "absolute", top: "12px", right: "12px", width: "36px", height: "36px", padding: "0",
       font: "18px system-ui, sans-serif", background: "rgba(0,0,0,0.65)", transition: "opacity 0.3s",
     });
-    root.append(empty, notice, ...arrows, bar, exitButton);
+    strip = make("div", {
+      position: "absolute", top: "0", right: "0", bottom: "0", width: `${STRIP}px`, boxSizing: "border-box",
+      display: "none", flexDirection: "column", gap: "6px", padding: "6px", overflowY: "auto",
+      overscrollBehavior: "contain", background: "#0b0d10", borderLeft: "1px solid #3a4452", cursor: "default",
+      scrollbarWidth: "thin", scrollbarColor: "#3a4452 #0b0d10",
+    });
+    stripTab = button("›", "", () => setStrip(!settings.strip), {
+      position: "absolute", top: "64px", right: "0", width: "18px", height: "48px", padding: "0", display: "none",
+      borderRight: "0", borderRadius: "8px 0 0 8px", font: "16px system-ui, sans-serif", transition: "opacity 0.3s",
+    });
+    bar.style.zIndex = "1"; // the open menu stays above the strip
+    root.append(empty, notice, ...arrows, bar, exitButton, strip, stripTab);
 
     root.addEventListener("pointerdown", (e) => {
       menuWasOpen = menuOpen();
@@ -613,6 +714,7 @@
       End: () => show(media.length - 1),
       " ": togglePlay,
       g: openGrid,
+      t: () => setStrip(!settings.strip),
       s: () => setSize(SIZES[(SIZES.findIndex(([value]) => value === settings.size) + 1) % SIZES.length][0]),
       Escape: close,
     };
@@ -633,6 +735,7 @@
     clearTimeout(idleTimer);
     cleanup();
     if (grid) removeGrid();
+    emptyStrip();
     clearTimeout(idleTimer);
     discard(current);
     discard(pending);
@@ -681,7 +784,14 @@
     for (const el of document.querySelectorAll("video, audio")) el.pause();
     document.addEventListener("play", hush, true);
 
+    // The page's own scrollbar can lie over the right edge of the gallery, on top
+    // of the thumbnail strip and its tab, so the page stops scrolling meanwhile.
+    const page = document.documentElement.style;
+    const overflow = [page.getPropertyValue("overflow"), page.getPropertyPriority("overflow")];
+    page.setProperty("overflow", "hidden", "important");
+
     cleanup = () => {
+      page.setProperty("overflow", ...overflow);
       document.removeEventListener("play", hush, true);
       window.removeEventListener("keydown", onKey, true);
       window.removeEventListener("pagehide", onPageHide);
