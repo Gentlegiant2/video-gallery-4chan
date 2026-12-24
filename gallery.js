@@ -3,10 +3,11 @@
   if (window.__videoGallery) return;
 
   const DEFAULTS = {
-    fade: 0, playing: true, advance: true, show: "video", orientation: "any", size: "fit", seconds: 5, arrows: true, sound: true, strip: true,
+    fade: 0, playing: true, advance: true, end: "loop", show: "video", orientation: "any", size: "fit", seconds: 5, arrows: true, sound: true, strip: true,
   };
   const SHOWS = [["video", "Videos"], ["image", "Images"], ["both", "Both"]];
   const ORIENTATIONS = [["any", "Any"], ["horizontal", "Horizontal"], ["vertical", "Vertical"]];
+  const ENDS = [["loop", "Loop"], ["next", "Next"], ["stop", "Stop"]]; // what a video does when it ends
   const SIZES = [["fit", "Fit"], ["actual", "Actual"], ["stretch", "Stretch"]];
   const STRIP = 150; // width of the thumbnail column on the right
   const SECONDS = [1, 2, 3, 5, 8, 10, 15, 20, 30, 60];
@@ -16,6 +17,7 @@
   let menu, menuButton, menuShown, menuWasOpen, muteBlocked, notice, empty, filtering = 0;
   let strip, stripTab, stripMedia, stripWatcher, stripMarked;
   const syncs = []; // each option in the panel redraws itself from the settings
+  const warm = new Map(); // videos loaded ahead of time, hidden in the stage, by address
   let grid, tiles, watcher, all, media, index, settings, previousState, previousFocus, failed;
   let timer, idleTimer, token = 0, problem = "";
 
@@ -95,6 +97,7 @@
       update();
       schedule();
       wake();
+      prefetch();
     } else {
       show(index);
     }
@@ -107,6 +110,7 @@
     discard(current);
     discard(pending);
     current = pending = null;
+    drop(() => true);
     failed = muteBlocked = false;
     problem = "";
     index = 0;
@@ -147,12 +151,117 @@
   function discard(el) {
     if (!el) return;
     el.onload = el.onloadeddata = el.onerror = el.onended = null;
+    el.oncanplay = el.oncanplaythrough = el.onplaying = el.onseeked = null;
+    el.onprogress = el.onsuspend = el.onwaiting = el.onstalled = null;
     if (isVideo(el)) {
       el.pause();
       el.removeAttribute("src");
       el.load();
     }
     el.remove();
+  }
+
+  // ---------- loading the videos on either side ahead of time ----------
+
+  // True once a video is no longer using the connection: it is all here, the
+  // browser has stopped fetching it, or it cannot be loaded at all.
+  function loadedUp(el) {
+    if (!isVideo(el) || el.error) return true;
+    if (el.readyState < 2) return false;
+    const { buffered, duration } = el;
+    const whole = buffered.length > 0 && buffered.start(0) < 0.5 && buffered.end(0) > duration - 0.5;
+    return whole || el.networkState === el.NETWORK_IDLE;
+  }
+
+  // The video on screen also counts as fine with a long stretch in hand.
+  function comfortable(el) {
+    if (loadedUp(el)) return true;
+    const { buffered, currentTime } = el;
+    for (let i = 0; i < buffered.length; i++) {
+      if (buffered.start(i) <= currentTime && buffered.end(i) - currentTime > 20) return el.readyState === 4;
+    }
+    return false;
+  }
+
+  // The first video after the one on screen, and the first one before it.
+  function neighbours() {
+    const near = [];
+    for (const step of [1, -1]) {
+      for (let k = 1; k < media.length; k++) {
+        const entry = media[(index + step * k + media.length * k) % media.length];
+        if (entry.type !== "video") continue;
+        if (!near.includes(entry)) near.push(entry);
+        break;
+      }
+    }
+    return near;
+  }
+
+  function drop(unwanted) {
+    for (const [url, el] of warm) {
+      if (!unwanted(el)) continue;
+      discard(el);
+      warm.delete(url);
+    }
+  }
+
+  // Loads the neighbours, but only while the video on screen can spare the
+  // connection, and one at a time: the next one first.
+  function prefetch() {
+    if (!host || !current) return;
+    const near = neighbours();
+    drop((el) => !near.includes(el.entry));
+    if (pending || !comfortable(current)) return;
+    // Neighbouring pictures, so changing to one is instant.
+    for (const step of [1, -1]) {
+      const beside = media[(index + step + media.length) % media.length];
+      if (beside?.type === "image") new Image().src = beside.url;
+    }
+    for (const entry of near) {
+      let el = warm.get(entry.url);
+      if (!el) {
+        el = createElement(entry);
+        el.muted = true;
+        el.onprogress = el.onsuspend = el.oncanplaythrough = el.onerror = prefetch;
+        el.src = entry.url;
+        warm.set(entry.url, el);
+        stage.append(el);
+      }
+      if (!loadedUp(el)) return;
+    }
+  }
+
+  // The video on screen ran short, so the others give up the connection.
+  function starved() {
+    if (this === current && !loadedUp(this)) drop((el) => !loadedUp(el));
+  }
+
+  // Swaps a video for a still of its current frame, which stops its download
+  // without leaving the screen black while the next one loads.
+  function freeze(el) {
+    const still = make("canvas", {}, { width: el.videoWidth, height: el.videoHeight });
+    still.style.cssText = el.style.cssText;
+    Object.assign(still, { entry: el.entry, ratio: el.ratio, natural: el.natural });
+    still.getContext("2d").drawImage(el, 0, 0);
+    el.before(still);
+    discard(el);
+    return still;
+  }
+
+  // Takes a video that was loaded ahead of time, ready to be shown from the start.
+  function takeWarm(entry) {
+    const el = warm.get(entry.url);
+    if (!el) return null;
+    warm.delete(entry.url);
+    if (el.error) {
+      discard(el); // try it again from scratch
+      return null;
+    }
+    el.onprogress = el.onsuspend = el.oncanplaythrough = el.onerror = null;
+    style(el, { transition: "none", opacity: "0", pointerEvents: "none" });
+    if (el.currentTime > 0) el.currentTime = 0;
+    fit(el);
+    return el;
   }
 
   function show(i) {
@@ -166,7 +275,13 @@
     pause(current);
     muteBlocked = false;
     const entry = item();
-    const el = (pending = createElement(entry));
+    const ahead = takeWarm(entry);
+    const el = (pending = ahead || createElement(entry));
+    // The file asked for goes first: unfinished downloads of other videos stop.
+    if (!ahead || !loadedUp(el)) {
+      drop((other) => !loadedUp(other));
+      if (isVideo(current) && !loadedUp(current)) current = freeze(current);
+    }
     markStrip();
 
     const ready = (ok) => {
@@ -179,21 +294,18 @@
       el.getBoundingClientRect(); // apply the starting opacity before fading
       el.style.opacity = ok ? "1" : "0";
       el.style.pointerEvents = ok ? "auto" : "none";
-      if (old) {
-        old.style.opacity = "0";
-        old.style.pointerEvents = "none";
-        setTimeout(discard, settings.fade * 1000 + 50, old);
-      }
+      if (old) retire(old);
       if (!ok) problem = "could not load this one";
       update();
       wake();
+      if (isVideo(el)) el.loop = settings.end === "loop";
       if (ok && isVideo(el) && settings.playing) startVideo(el);
       schedule();
-      // Preload the neighbouring pictures so the next change is instant.
-      for (const step of [1, -1]) {
-        const near = media[(index + step + media.length) % media.length];
-        if (near.type === "image") new Image().src = near.url;
+      if (isVideo(el)) {
+        el.onprogress = el.onsuspend = el.oncanplaythrough = el.onplaying = prefetch;
+        el.onwaiting = el.onstalled = starved;
       }
+      prefetch();
     };
 
     const loaded = (width, height) => {
@@ -205,23 +317,42 @@
       ready(true);
     };
 
-    stage.append(el);
+    if (!ahead) stage.append(el);
     el.onerror = () => ready(false);
+    const arrived = () => {
+      if (el.readyState < 2) return;
+      el.onloadeddata = el.oncanplay = el.onseeked = null;
+      loaded(el.videoWidth, el.videoHeight);
+    };
     if (isVideo(el)) {
-      el.onloadeddata = () => {
-        el.onloadeddata = null;
-        loaded(el.videoWidth, el.videoHeight);
-      };
+      el.onloadeddata = el.oncanplay = el.onseeked = arrived;
       el.onended = () => {
         if (el !== current) return;
-        if (settings.playing && settings.advance) advance();
+        if (settings.playing && settings.end === "next") advance();
         else update();
       };
     } else {
       el.onload = () => loaded(el.naturalWidth, el.naturalHeight);
     }
-    el.src = entry.url;
+    if (!ahead) el.src = entry.url;
     update();
+    if (ahead) arrived(); // already here, so it shows at once
+  }
+
+  // Fades out what was on screen. A neighbouring video that is all loaded is
+  // kept, so going back to it is instant.
+  function retire(old) {
+    old.style.opacity = "0";
+    old.style.pointerEvents = "none";
+    const keep = isVideo(old) && !old.error && loadedUp(old) && neighbours().includes(old.entry);
+    if (!keep) return void setTimeout(discard, settings.fade * 1000 + 50, old);
+    old.onended = old.onprogress = old.onplaying = old.onwaiting = old.onstalled = null;
+    old.onsuspend = old.oncanplaythrough = old.onerror = prefetch;
+    warm.set(old.entry.url, old);
+    // Rewound once it is out of sight.
+    setTimeout(() => {
+      if (warm.get(old.entry.url) === old) old.currentTime = 0;
+    }, settings.fade * 1000 + 50);
   }
 
   function startVideo(el) {
@@ -251,14 +382,26 @@
     update();
   }
 
-  // With auto-scroll on, videos move on when they end and pictures after the
-  // chosen time. One that would not load is skipped shortly.
+  // Moves on by itself: a picture after the chosen time if auto-scroll is on, a
+  // video when it ends if it is set to. One that would not load is skipped shortly.
   function schedule() {
     clearTimeout(timer);
-    if (!settings.playing || !settings.advance || !current) return;
+    if (!settings.playing || !current || pending) return;
+    const video = isVideo(current);
+    if (!(video ? settings.end === "next" : settings.advance)) return;
     if (failed) timer = setTimeout(advance, 3000);
-    else if (!isVideo(current) && media.length > 1) timer = setTimeout(advance, (settings.seconds + settings.fade) * 1000);
-    else if (current.ended) timer = setTimeout(advance, 500); // auto-scroll was just switched back on
+    else if (!video && media.length > 1) timer = setTimeout(advance, (settings.seconds + settings.fade) * 1000);
+    else if (current.ended) timer = setTimeout(advance, 500); // "Next" was chosen after it had ended
+  }
+
+  function setEnd(end) {
+    save({ end });
+    if (isVideo(current)) {
+      current.loop = end === "loop";
+      if (current.ended && end === "loop" && settings.playing && !pending) startVideo(current);
+    }
+    update();
+    schedule();
   }
 
   function advance() {
@@ -467,7 +610,7 @@
   // Back to the viewer on whatever is highlighted.
   function closeGrid() {
     removeGrid();
-    if (current?.entry === item()) {
+    if (current?.entry === item() && current.localName !== "canvas") {
       update();
       if (isVideo(current) && settings.playing && !current.ended) startVideo(current);
       else schedule();
@@ -512,7 +655,7 @@
 
   // ---------- controls ----------
 
-  const stopped = () => isVideo(current) && current.ended && !settings.advance;
+  const stopped = () => isVideo(current) && current.ended && settings.end !== "next";
 
   function update() {
     status.textContent = `${media.length ? index + 1 : 0} / ${media.length}`;
@@ -536,7 +679,7 @@
     if (!settings.playing) {
       clearTimeout(timer);
       pause(current);
-    } else if (isVideo(current) && !failed) {
+    } else if (isVideo(current) && !failed && !pending) {
       if (current.ended) advance();
       else startVideo(current);
     } else {
@@ -695,9 +838,10 @@
       choice("Show", SHOWS, "show", (show) => { save({ show }); refilter(); }),
       choice("Orientation", ORIENTATIONS, "orientation", (orientation) => { save({ orientation }); refilter(); }),
       choice("Size (S)", SIZES, "size", setSize),
+      choice("After a video", ENDS, "end", setEnd),
       choice("Fade", FADES, "fade", (fade) => { save({ fade }); schedule(); }),
       slider("Time per image", SECONDS, "seconds", (seconds) => { save({ seconds }); schedule(); }),
-      toggle("Auto-scroll to next", "advance", schedule),
+      toggle("Auto-scroll pictures", "advance", schedule),
       toggle("Video sound", "sound", (on) => {
         muteBlocked = false;
         problem = "";
@@ -825,6 +969,7 @@
     discard(current);
     discard(pending);
     current = pending = null;
+    drop(() => true);
     host.remove();
     host = null;
     previousFocus?.focus?.({ preventScroll: true });
