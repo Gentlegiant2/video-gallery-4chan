@@ -1,23 +1,47 @@
 {
   "manifest_version": 3,
   "name": "Video Gallery for 4chan",
-  "version": "1.0",
-  "description": "Fullscreen gallery and player for every MP4 and WebM linked on a tab.",
-  "icons": { "96": "icon.svg" },
+  "version": "1.1",
+  "description": "Fullscreen gallery and player for every MP4, WebM, JPEG and PNG linked on a tab.",
+  "icons": {
+    "48": "icon-48.png",
+    "96": "icon-96.png",
+    "128": "icon-128.png"
+  },
   "action": {
     "default_title": "Open Video Gallery (Alt+Shift+V)",
-    "default_icon": "icon.svg"
+    "default_icon": {
+      "48": "icon-48.png",
+      "96": "icon-96.png",
+      "128": "icon-128.png"
+    }
   },
   "commands": {
-    "_execute_action": { "suggested_key": { "default": "Alt+Shift+V" } }
+    "_execute_action": {
+      "suggested_key": {
+        "default": "Alt+Shift+V"
+      }
+    }
   },
-  "permissions": ["activeTab", "scripting", "storage"],
-  "background": { "scripts": ["background.js"] },
+  "permissions": [
+    "activeTab",
+    "scripting",
+    "storage"
+  ],
+  "background": {
+    "scripts": [
+      "background.js"
+    ]
+  },
   "browser_specific_settings": {
     "gecko": {
       "id": "video-gallery-4chan@local",
       "strict_min_version": "140.0",
-      "data_collection_permissions": { "required": ["none"] }
+      "data_collection_permissions": {
+        "required": [
+          "none"
+        ]
+      }
     }
   }
 }

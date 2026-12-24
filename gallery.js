@@ -2,11 +2,17 @@
 (() => {
   if (window.__videoGallery) return;
 
-  const DEFAULTS = { fade: 0, playing: true, arrows: true, sound: true };
+  const DEFAULTS = {
+    fade: 0, playing: true, advance: true, show: "video", size: "fit", seconds: 5, arrows: true, sound: true,
+  };
+  const SHOWS = [["video", "Videos"], ["image", "Images"], ["both", "Both"]];
+  const SIZES = [["fit", "Fit screen"], ["actual", "Actual size"], ["stretch", "Stretch to fill"]];
+  const SECONDS = [1, 2, 3, 5, 8, 10, 15, 20, 30, 60];
   const FADES = [[0, "Off"], [0.2, "Very fast"], [0.5, "Fast"], [1, "Medium"], [2, "Slow"], [3, "Very slow"]];
 
   let host, stage, current, pending, bar, status, playButton, arrows, exitButton, cleanup;
-  let grid, tiles, watcher, media, index, stretch, settings, previousState, previousFocus, failed;
+  let menu, menuButton, sizeSelect, menuWasOpen, muteBlocked, fallback;
+  let grid, tiles, watcher, all, media, index, settings, previousState, previousFocus, failed;
   let timer, idleTimer, token = 0, problem = "";
 
   const style = (el, css) => Object.assign(el.style, css);
@@ -21,39 +27,55 @@
     browser.storage.local.set(change);
   }
 
-  // ---------- showing videos ----------
+  // ---------- showing videos and pictures ----------
 
   const item = () => media[index];
+  const isVideo = (el) => el?.localName === "video";
+  const pause = (el) => { if (isVideo(el)) el.pause(); };
 
-  // The video is exactly as big as what you see (the whole screen along at
-  // least one side), so a click beside it lands on the empty background.
+  // The items of the chosen type. A page with none of them shows what it does
+  // have, so that the menu is still there to change the choice.
+  function choose() {
+    const wanted = settings.show === "both" ? all : all.filter((entry) => entry.type === settings.show);
+    fallback = !wanted.length;
+    media = fallback ? all : wanted;
+  }
+
+  // The element is exactly as big as what you see, so a click beside it lands
+  // on the empty background.
   function fit(el) {
-    const { ratio } = el;
-    const full = stretch || !ratio;
+    const { ratio, natural } = el;
+    const size = settings.size;
+    const full = size === "stretch" || !ratio;
+    // "Actual size" is the file's own size, shrunk only if the screen is smaller.
+    const cap = (pixels) => (size === "actual" ? `${pixels}px, ` : "");
     style(el, {
-      width: full ? "100%" : `min(100cqw, calc(100cqh * ${ratio}))`,
-      height: full ? "100%" : `min(100cqh, calc(100cqw / ${ratio}))`,
-      objectFit: stretch ? "fill" : "contain",
+      width: full ? "100%" : `min(${cap(natural)}100cqw, calc(100cqh * ${ratio}))`,
+      height: full ? "100%" : `min(${cap(natural / ratio)}100cqh, calc(100cqw / ${ratio}))`,
+      objectFit: size === "stretch" ? "fill" : "contain",
     });
   }
 
   function createElement(entry) {
-    const el = make("video", {
+    const video = entry.type === "video";
+    const el = make(video ? "video" : "img", {
       position: "absolute", left: "50%", top: "50%", transform: "translate(-50%, -50%)",
       border: "0", opacity: "0", pointerEvents: "none",
-    }, { controls: true, preload: "auto", playsInline: true });
+    }, video ? { controls: true, preload: "auto", playsInline: true } : {});
     el.entry = entry;
-    el.ratio = 0;
+    el.ratio = el.natural = 0;
     fit(el);
     return el;
   }
 
   function discard(el) {
     if (!el) return;
-    el.onloadeddata = el.onerror = el.onended = null;
-    el.pause();
-    el.removeAttribute("src");
-    el.load();
+    el.onload = el.onloadeddata = el.onerror = el.onended = null;
+    if (isVideo(el)) {
+      el.pause();
+      el.removeAttribute("src");
+      el.load();
+    }
     el.remove();
   }
 
@@ -64,7 +86,8 @@
     problem = "";
     failed = false;
     discard(pending);
-    current?.pause();
+    pause(current);
+    muteBlocked = false;
     const entry = item();
     const el = (pending = createElement(entry));
 
@@ -86,21 +109,39 @@
       if (!ok) problem = "could not load this one";
       update();
       wake();
-      if (ok && settings.playing) startVideo(el);
+      if (ok && isVideo(el) && settings.playing) startVideo(el);
       schedule();
+      // Preload the neighbouring pictures so the next change is instant.
+      for (const step of [1, -1]) {
+        const near = media[(index + step + media.length) % media.length];
+        if (near.type === "image") new Image().src = near.url;
+      }
     };
 
-    stage.append(el);
-    el.onloadeddata = () => {
-      el.onloadeddata = null;
-      if (el.videoWidth) {
-        el.ratio = el.videoWidth / el.videoHeight;
+    const loaded = (width, height) => {
+      if (width && height) {
+        el.natural = width;
+        el.ratio = width / height;
         fit(el);
       }
       ready(true);
     };
+
+    stage.append(el);
     el.onerror = () => ready(false);
-    el.onended = () => { if (el === current && settings.playing) advance(); };
+    if (isVideo(el)) {
+      el.onloadeddata = () => {
+        el.onloadeddata = null;
+        loaded(el.videoWidth, el.videoHeight);
+      };
+      el.onended = () => {
+        if (el !== current) return;
+        if (settings.playing && settings.advance) advance();
+        else update();
+      };
+    } else {
+      el.onload = () => loaded(el.naturalWidth, el.naturalHeight);
+    }
     el.src = entry.url;
     update();
   }
@@ -112,15 +153,34 @@
       if (el !== current) return;
       el.muted = true;
       el.play().catch(() => {});
-      problem = "Firefox blocked the sound, click the video's speaker";
+      muteBlocked = true;
+      problem = "Firefox muted this one, click or press a key for sound";
       update();
     });
   }
 
-  // Videos move on when they end. One that would not load is skipped shortly.
+  // Firefox allows sound once you have clicked or pressed a key on the page.
+  function unblockSound() {
+    if (!muteBlocked || !settings.sound || !isVideo(current)) return;
+    muteBlocked = false;
+    problem = "";
+    const el = current;
+    el.muted = false;
+    el.play().catch(() => {
+      el.muted = true;
+      el.play().catch(() => {});
+    });
+    update();
+  }
+
+  // With auto-scroll on, videos move on when they end and pictures after the
+  // chosen time. One that would not load is skipped shortly.
   function schedule() {
     clearTimeout(timer);
-    if (settings.playing && current && failed) timer = setTimeout(advance, 3000);
+    if (!settings.playing || !settings.advance || !current) return;
+    if (failed) timer = setTimeout(advance, 3000);
+    else if (!isVideo(current) && media.length > 1) timer = setTimeout(advance, (settings.seconds + settings.fade) * 1000);
+    else if (current.ended) timer = setTimeout(advance, 500); // auto-scroll was just switched back on
   }
 
   function advance() {
@@ -129,17 +189,25 @@
 
   // ---------- gallery view ----------
 
+  function label(entry) {
+    const extension = new URL(entry.url).pathname.split(".").pop().toLowerCase();
+    if (entry.type === "image") return extension === "png" ? "PNG" : "JPEG";
+    return extension === "mp4" ? "▶ MP4" : "▶ WebM";
+  }
+
   function thumbnail(entry) {
     const css = { width: "100%", height: "100%", objectFit: "contain", display: "block", pointerEvents: "none" };
     // Without a preview picture, the address is filled in once the tile scrolls into view.
+    const image = entry.type === "image";
     const firstFrame = () => {
       const video = make("video", css, { muted: true, preload: "metadata", playsInline: true });
       video.dataset.src = `${entry.url}#t=0.1`;
       return video;
     };
-    if (!entry.thumb) return firstFrame();
-    const picture = make("img", css, { loading: "lazy", src: entry.thumb });
+    if (!entry.thumb && !image) return firstFrame();
+    const picture = make("img", css, { loading: "lazy", src: entry.thumb || entry.url });
     picture.onerror = () => {
+      if (image) return;
       const video = firstFrame();
       picture.replaceWith(video);
       watcher?.observe(video);
@@ -160,7 +228,7 @@
     discard(pending);
     pending = null;
     problem = "";
-    current?.pause();
+    pause(current);
 
     grid = make("div", {
       position: "absolute", inset: "0", overflowY: "auto", background: "#0b0d10", color: "#eee",
@@ -175,7 +243,7 @@
       font: "13px system-ui, sans-serif", color: "#eee",
     });
     header.append(button("‹ Back to viewer", "Back (G)", closeGrid),
-                  make("span", {}, { textContent: `${media.length} videos` }));
+                  make("span", {}, { textContent: `${media.length} ${media.every((m) => m.type === "video") ? "videos" : "items"}` }));
 
     tiles = media.map((entry, i) => {
       const tile = make("button", {
@@ -186,7 +254,7 @@
       tile.append(make("span", {
         position: "absolute", left: "6px", bottom: "6px", padding: "2px 6px", borderRadius: "5px",
         background: "rgba(0,0,0,0.7)", font: "11px system-ui, sans-serif",
-      }, { textContent: /\.mp4($|\?)/i.test(entry.url) ? "▶ MP4" : "▶ WebM" }));
+      }, { textContent: label(entry) }));
       tile.addEventListener("click", () => {
         removeGrid();
         show(i);
@@ -233,7 +301,7 @@
     removeGrid();
     if (current?.entry === item()) {
       update();
-      if (settings.playing && !current.ended) startVideo(current);
+      if (isVideo(current) && settings.playing && !current.ended) startVideo(current);
       else schedule();
     } else {
       show(index);
@@ -266,7 +334,7 @@
   // that dragging a video's seek bar off the edge does not close the gallery.
   function closeOnEmptyClick(area) {
     let startedHere = false;
-    area.addEventListener("pointerdown", (e) => { startedHere = e.target === area; });
+    area.addEventListener("pointerdown", (e) => { startedHere = e.target === area && !menuWasOpen; });
     area.addEventListener("click", (e) => {
       if (startedHere && e.target === area && e.button === 0) close();
     });
@@ -274,26 +342,63 @@
 
   // ---------- controls ----------
 
+  const stopped = () => isVideo(current) && current.ended && !settings.advance;
+
   function update() {
     status.textContent = `${index + 1} / ${media.length}` +
-      (stretch ? "  •  stretched" : "") + (problem ? `  •  ${problem}` : "");
-    playButton.textContent = settings.playing ? "❚❚ Pause" : "▶ Play";
+      (fallback ? `  •  no ${settings.show === "video" ? "videos" : "images"} on this page` : "") +
+      (problem ? `  •  ${problem}` : "");
+    playButton.textContent = settings.playing && !stopped() ? "❚❚ Pause" : "▶ Play";
     for (const arrow of arrows) arrow.style.display = settings.arrows ? "block" : "none";
   }
 
   function togglePlay() {
+    if (settings.playing && stopped()) {
+      startVideo(current); // replay
+      return update();
+    }
     save({ playing: !settings.playing });
-    if (!current) {
-      update();
-    } else if (settings.playing) {
+    if (!settings.playing) {
+      clearTimeout(timer);
+      pause(current);
+    } else if (isVideo(current) && !failed) {
       if (current.ended) advance();
-      else if (failed) schedule();
       else startVideo(current);
     } else {
-      clearTimeout(timer);
-      current.pause();
+      schedule();
     }
     update();
+  }
+
+  // ---------- options menu ----------
+
+  const menuOpen = () => menu.style.display !== "none";
+
+  function toggleMenu(open = !menuOpen()) {
+    menu.style.display = open ? "flex" : "none";
+    menuButton.textContent = open ? "☰ Options ▴" : "☰ Options ▾";
+    wake();
+  }
+
+  function setSize(size) {
+    save({ size });
+    sizeSelect.value = size;
+    if (current) fit(current);
+    if (pending) fit(pending);
+  }
+
+  // Switch between videos, images and both, staying on the same file if it is still there.
+  function setShow(choice) {
+    const shown = item();
+    save({ show: choice });
+    choose();
+    index = Math.max(media.indexOf(shown), 0);
+    if (item() === current?.entry) {
+      update();
+      schedule();
+    } else {
+      show(index);
+    }
   }
 
   // Controls and pointer fade out after a moment without movement.
@@ -301,9 +406,9 @@
     for (const el of [bar, exitButton, ...arrows]) style(el, { opacity: "1", pointerEvents: "auto" });
     host.style.cursor = "";
     clearTimeout(idleTimer);
-    if (grid) return;
+    if (grid || menuOpen()) return;
     idleTimer = setTimeout(function hide() {
-      if (grid) return;
+      if (grid || menuOpen()) return;
       // Stay visible while the mouse rests on a control or a menu is in use.
       if (host.shadowRoot.querySelector("select:focus, button:hover, label:hover, select:hover")) {
         idleTimer = setTimeout(hide, 1000);
@@ -325,30 +430,32 @@
     return el;
   }
 
-  function dropdown(text, choices, key) {
-    const label = make("label", {}, { textContent: text + " " });
+  const ROW = { display: "flex", justifyContent: "space-between", alignItems: "center", gap: "20px", cursor: "pointer" };
+
+  function dropdown(text, choices, key, onChange) {
+    const label = make("label", ROW, { textContent: text });
     const select = make("select", { ...BUTTON, padding: "3px 4px" });
     for (const [value, name] of choices) select.add(new Option(name, value));
     select.value = String(settings[key]);
     select.addEventListener("change", () => {
-      save({ [key]: Number(select.value) });
+      onChange(typeof DEFAULTS[key] === "number" ? Number(select.value) : select.value);
       host.focus({ preventScroll: true });
     });
     label.append(select);
     return label;
   }
 
-  function checkbox(text, key) {
-    const label = make("label", { cursor: "pointer" });
-    const box = make("input", { verticalAlign: "middle", margin: "0 4px 0 0", accentColor: "#4da3ff" },
+  function checkbox(text, key, onChange) {
+    const label = make("label", ROW, { textContent: text });
+    const box = make("input", { margin: "0", width: "16px", height: "16px", accentColor: "#4da3ff" },
                      { type: "checkbox", checked: settings[key] });
     box.addEventListener("change", () => {
       save({ [key]: box.checked });
-      if (key === "sound" && current) current.muted = !box.checked;
+      onChange?.(box.checked);
       update();
       host.focus({ preventScroll: true });
     });
-    label.append(box, text);
+    label.append(box);
     return label;
   }
 
@@ -369,19 +476,49 @@
     });
     status = make("span", { whiteSpace: "pre" });
     playButton = button("", "Play or pause (Space)", togglePlay, { minWidth: "84px" });
+
+    menu = make("div", {
+      position: "absolute", top: "calc(100% + 6px)", right: "0", display: "none", flexDirection: "column",
+      gap: "10px", padding: "12px 14px", borderRadius: "12px", background: "rgba(10,12,15,0.95)",
+      border: "1px solid #3a4452",
+    });
+    const size = dropdown("Size (S)", SIZES, "size", setSize);
+    sizeSelect = size.querySelector("select");
+    menu.append(
+      dropdown("Show", SHOWS, "show", setShow),
+      size,
+      checkbox("Auto-scroll to next", "advance", schedule),
+      dropdown("Time per image", SECONDS.map((s) => [s, `${s} s`]), "seconds", (seconds) => { save({ seconds }); schedule(); }),
+      dropdown("Fade", FADES, "fade", (fade) => { save({ fade }); schedule(); }),
+      checkbox("Video sound", "sound", (on) => {
+        muteBlocked = false;
+        problem = "";
+        if (isVideo(current)) current.muted = !on;
+      }),
+      checkbox("Arrows", "arrows"),
+    );
+    menuButton = button("☰ Options ▾", "Options", () => toggleMenu());
+
     bar.append(
       status,
-      button("▦ Gallery", "Gallery view (G)", openGrid),
+      button("▦ Gallery", "Gallery view (G)", () => { toggleMenu(false); openGrid(); }),
       playButton,
-      dropdown("Fade", FADES, "fade"),
-      checkbox("Sound", "sound"),
-      checkbox("Arrows", "arrows"),
+      menuButton,
+      menu,
     );
     exitButton = button("✕", "Close (Esc)", close, {
       position: "absolute", top: "12px", right: "12px", width: "36px", height: "36px", padding: "0",
       font: "18px system-ui, sans-serif", background: "rgba(0,0,0,0.65)", transition: "opacity 0.3s",
     });
     root.append(...arrows, bar, exitButton);
+
+    root.addEventListener("pointerdown", (e) => {
+      menuWasOpen = menuOpen();
+      const path = e.composedPath();
+      if (menuWasOpen && !path.includes(menu) && !path.includes(menuButton)) toggleMenu(false);
+      // The video's own controls look after their own sound.
+      if (!isVideo(e.target)) unblockSound();
+    }, true);
   }
 
   // ---------- open and close ----------
@@ -389,6 +526,12 @@
   function onKey(e) {
     if (e.ctrlKey || e.altKey || e.metaKey) return;
     if (grid) return gridKey(e);
+    if (e.key === "Escape" && menuOpen()) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      return toggleMenu(false);
+    }
+    unblockSound();
     const actions = {
       ArrowRight: advance,
       ArrowLeft: () => show(index - 1),
@@ -396,11 +539,7 @@
       End: () => show(media.length - 1),
       " ": togglePlay,
       g: openGrid,
-      s: () => {
-        stretch = !stretch;
-        if (current) fit(current);
-        update();
-      },
+      s: () => setSize(SIZES[(SIZES.findIndex(([value]) => value === settings.size) + 1) % SIZES.length][0]),
       Escape: close,
     };
     const action = actions[e.key.length === 1 ? e.key.toLowerCase() : e.key];
@@ -436,9 +575,10 @@
       close(true);
     }
     settings = await browser.storage.local.get(DEFAULTS);
-    media = list;
+    all = list;
+    choose();
     index = 0;
-    stretch = false;
+    menuWasOpen = muteBlocked = false;
     current = pending = grid = null;
     previousState = windowStateBefore;
     previousFocus = document.activeElement;
